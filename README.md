@@ -55,7 +55,7 @@ You type the password, not the AI. The login stays in the browser, so sites you 
 
 ## Install
 
-1. Download `localchat-v1.0.3-arm64-v8a.apk` from [Releases](https://github.com/ouor/localchat/releases/latest) and install it.
+1. Download `localchat-v1.0.4-arm64-v8a.apk` from [Releases](https://github.com/ouor/localchat/releases/latest) and install it.
    It needs Android 12 or later on an arm64 device. (It is not a Play Store app, so you may need to allow installing apps from unknown sources.)
 2. On the first screen, pick a provider and enter your API key. There are presets for DeepSeek, OpenAI, OpenRouter, Ollama and LM Studio;
    for any other server, choose **Enter manually** (any OpenAI-compatible server) and enter its base URL.
