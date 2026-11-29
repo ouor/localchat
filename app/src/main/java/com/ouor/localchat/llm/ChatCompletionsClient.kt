@@ -119,7 +119,8 @@ class ChatCompletionsClient internal constructor(
     suspend fun listModels(target: LlmTarget): List<JsonObject> {
         val url = target.url("models") ?: throw LlmException(LlmError.Config(target.urlProblem()))
         val (code, body) = try {
-            http.newCall(Request.Builder().url(url).auth(target.apiKey).get().build()).await()
+            // The Claude API's /models is outside its OpenAI layer and rejects a request without this; others ignore it.
+            http.newCall(Request.Builder().url(url).auth(target.apiKey).header("anthropic-version", "2023-06-01").get().build()).await()
         } catch (e: IOException) {
             throw LlmException(ErrorClassifier.classify(e))
         }
