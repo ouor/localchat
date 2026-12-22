@@ -177,9 +177,7 @@ class ProviderRepositoryTest {
         val id = repo.add(draft())
         repo.addManualModel(id, "deepseek-r1:8b")
         val m = repo.models(id).first().single()
-        assertFalse(m.caps.toolCalling.value)
-        assertNull(m.reasoningWire)
-        assertFalse(repo.allVisibleModels.first().single().caps.toolCalling.value)
+        assertFalse(m.reasoningWire == com.ouor.localchat.core.model.ReasoningWire.DEEPSEEK_THINKING)
     }
 
     @Test

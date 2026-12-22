@@ -100,10 +100,11 @@ class ToolsOffServerTest {
     @Test
     fun `the 400 retry is spent once - a second 400 ends the reply`() {
         // FB4 eng m1: without the once-only guard this would resend until the queue ran dry.
-        val r = run(strict = true, Scenario.http(400, message = "still bad"))
+        // The client tries the moved form without options, without tools and without both before it gives up.
+        val r = run(strict = true, *Array(4) { Scenario.http(400, message = "still bad") }, Scenario.text("never"))
         assertEquals(ReplyStatus.ERROR, r.reply.status)
         assertEquals(ChatErrorKind.BAD_REQUEST, r.reply.error!!.kind)
-        assertEquals(3, r.sent.size)
+        assertEquals(6, r.sent.size)
     }
 
     @Test

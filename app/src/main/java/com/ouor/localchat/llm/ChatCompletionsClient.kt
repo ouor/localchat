@@ -3,7 +3,6 @@ package com.ouor.localchat.llm
 import com.ouor.localchat.core.model.Usage
 import com.ouor.localchat.llm.wire.ChatChunk
 import com.ouor.localchat.llm.wire.ChatRequest
-import com.ouor.localchat.llm.wire.Thinking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -12,6 +11,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -54,44 +54,66 @@ class ChatCompletionsClient internal constructor(
     /** M-2: chat URLs that asked for `max_completion_tokens` (OpenAI o-series, gpt-5); memory only. */
     private val completionTokensUrls = ConcurrentHashMap.newKeySet<String>()
 
+    /** R7: per chat URL and model, the option values ("reasoning_effort=max") it refused; memory only. */
+    private val refusedOptions = ConcurrentHashMap<String, MutableSet<String>>()
+
     /**
      * Streams one completion, retrying per [LlmTarget.maxRetries] until the first content delta.
      * Emits exactly one terminal event ([LlmEvent.Finished] or [LlmEvent.Failed]). Cancellation is
      * coroutine cancellation and closes the socket immediately.
      */
-    fun stream(target: LlmTarget, request: ChatRequest): Flow<LlmEvent> = stream(target, request, side = false)
-
-    /**
-     * [side]: a side request (title, summary) may drop a rejected `thinking: disabled` too; a reasoning answer to
-     * those is just slower. The main reply never does (audit #7).
-     */
-    private fun stream(target: LlmTarget, request: ChatRequest, side: Boolean): Flow<LlmEvent> = flow {
+    fun stream(target: LlmTarget, request: ChatRequest): Flow<LlmEvent> = flow {
         val url = target.url("chat/completions")
             ?: return@flow emit(LlmEvent.Failed(LlmError.Config(target.urlProblem()), partial = false))
         val maxRetries = target.maxRetries.coerceIn(0, 10)
-        var body = request.copy(stream = true)
-        var strippedField = false
+        val refused = refusedOptions.getOrPut("$url ${request.model}") { ConcurrentHashMap.newKeySet() }
+        var body = Relax.without(request.copy(stream = true), refused)
+        val dropped = mutableSetOf<String>()
+        var fallback: Relax.Fallback? = null
+        var fallbacks: Iterator<Relax.Fallback>? = null
+        var rejection: LlmError? = null
         var renamed = false
         var attempt = 0
         while (true) {
-            val failure = attemptOnce(url, target.apiKey, body, url.toString() in completionTokensUrls) ?: return@flow
+            val failure = attemptOnce(url, target.apiKey, body, url.toString() in completionTokensUrls)
+            if (failure == null) {
+                refused += dropped + fallback?.options.orEmpty()
+                return@flow
+            }
             if (!failure.partial && !renamed && body.maxTokens != null && asksForCompletionTokens(failure.error)) {
                 // M-2: same limit under the field the server named; later requests use it from the start.
                 completionTokensUrls += url.toString()
                 renamed = true
                 continue
             }
-            if (!failure.partial && !strippedField) {
-                // R7: retry once without an optional field the server named in its 400.
-                val stripped = withoutRejectedField(body, failure.error, side)
-                if (stripped != null) {
-                    body = stripped
-                    strippedField = true
+            // R7: servers disagree on every optional field, so a refused request is sent again with less in it:
+            // first without what the error names, then without each optional group. An answer beats a setting.
+            if (!failure.partial) {
+                val named = if (fallbacks == null) Relax.named(body, failure.error) else null
+                if (named != null) {
+                    rejection = rejection ?: failure.error
+                    dropped += named.options
+                    body = named.request
+                    log.warning("request refused; retrying without ${named.what}")
                     continue
+                }
+                if (failure.error is LlmError.BadRequest) {
+                    rejection = rejection ?: failure.error
+                    val left = fallbacks ?: Relax.fallbacks(body, failure.error).iterator().also { fallbacks = it }
+                    if (left.hasNext()) {
+                        val next = left.next()
+                        // Fallbacks are alternatives, not a chain: only the one that works is remembered.
+                        fallback = next
+                        body = next.request
+                        log.warning("request refused; retrying without ${next.what}")
+                        continue
+                    }
                 }
             }
             if (failure.partial || !RetryPolicy.isRetryable(failure.error) || attempt >= maxRetries) {
-                return@flow emit(LlmEvent.Failed(failure.error.withKey(target.apiKey), failure.partial))
+                // The first refusal is about the request the user asked for; later ones are about our cut-down copies.
+                val error = rejection?.takeIf { failure.error is LlmError.BadRequest } ?: failure.error
+                return@flow emit(LlmEvent.Failed(error.withKey(target.apiKey), failure.partial))
             }
             attempt++
             val wait = RetryPolicy.delayMs(attempt, failure.retryAfterMs)
@@ -104,7 +126,7 @@ class ChatCompletionsClient internal constructor(
     suspend fun complete(target: LlmTarget, request: ChatRequest): LlmResult {
         val text = StringBuilder()
         var result: LlmResult = LlmResult.Failed(LlmError.Protocol("no terminal event"))
-        stream(target, request, side = true).collect { e ->
+        stream(target, request).collect { e ->
             when (e) {
                 is LlmEvent.TextDelta -> text.append(e.text)
                 is LlmEvent.Finished -> result = LlmResult.Ok(text.toString(), e.finishReason, e.usage)
@@ -125,7 +147,10 @@ class ChatCompletionsClient internal constructor(
             throw LlmException(ErrorClassifier.classify(e))
         }
         if (code !in 200..299) throw LlmException(ErrorClassifier.classify(code, body).withKey(target.apiKey))
-        return runCatching { json.parseToJsonElement(body).jsonObject.getValue("data").jsonArray.map { it.jsonObject } }
+        return runCatching {
+            val list = json.parseToJsonElement(body)
+            (list as? JsonArray ?: list.jsonObject.getValue("data").jsonArray).map { it.jsonObject } // Together sends a bare array
+        }
             .getOrElse { throw LlmException(LlmError.Protocol("unexpected /models body")) }
     }
 
@@ -143,7 +168,7 @@ class ChatCompletionsClient internal constructor(
                     done = true
                     return@transformWhile false
                 }
-                val chunk = runCatching { json.decodeFromString(ChatChunk.serializer(), data) }.getOrNull()
+                val chunk = ChatChunk.read(json, data)
                 when {
                     chunk == null -> failure = Failure(LlmError.Protocol("unreadable chunk"), asm.hasContent)
                     chunk.error != null -> failure = Failure(ErrorClassifier.classifyStreamError(chunk.error), asm.hasContent)
@@ -187,39 +212,15 @@ class ChatCompletionsClient internal constructor(
     /** M-2: a 400 that rejects `max_tokens` and points at `max_completion_tokens` instead. */
     private fun asksForCompletionTokens(error: LlmError): Boolean {
         val message = (error as? LlmError.BadRequest)?.serverMessage ?: return false
-        return named(message, "max_tokens") && "max_completion_tokens" in message
+        return Relax.quoted(message, "max_tokens") && "max_completion_tokens" in message
     }
-
-    /**
-     * R7: `stream_options` / `thinking` / `max_tokens` (or `max_completion_tokens`, as it may have been sent)
-     * named (quoted) in a 400 and present in the request.
-     */
-    private fun withoutRejectedField(body: ChatRequest, error: LlmError, side: Boolean): ChatRequest? {
-        if (error !is LlmError.BadRequest) return null
-        val message = error.serverMessage ?: return null
-        return when {
-            body.streamOptions != null && named(message, "stream_options") -> body.copy(streamOptions = null)
-            // Audit #7: the main reply never drops DISABLED; DeepSeek-style servers read a missing `thinking` as ON.
-            // A side request (FB3 eng m4) may: a title that thinks first beats no title.
-            (body.thinking == Thinking.ENABLED || (side && body.thinking != null)) && named(message, "thinking") -> body.copy(thinking = null)
-            body.maxTokens != null && (named(message, "max_tokens") || named(message, "max_completion_tokens")) ->
-                body.copy(maxTokens = null)
-            // FB3 QA M1: tool_choice only rides on tools listed for the history, so both go and the retry is toolless.
-            body.toolChoice != null && named(message, "tool_choice") -> {
-                java.util.logging.Logger.getLogger("localchat").warning("tool_choice rejected; retrying without tools")
-                body.copy(tools = null, toolChoice = null)
-            }
-            else -> null
-        }
-    }
-
-    private fun named(message: String, field: String) = Regex("""["'`]$field\b""").containsMatchIn(message)
 
     private class Failure(val error: LlmError, val partial: Boolean, val retryAfterMs: Long? = null)
 
     private companion object {
         val JSON = "application/json".toMediaType()
         const val FIRST_BYTE_TIMEOUT_MS = 10 * 60_000L
+        val log: java.util.logging.Logger = java.util.logging.Logger.getLogger("localchat")
     }
 }
 

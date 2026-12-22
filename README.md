@@ -78,6 +78,8 @@ No sign-up and no server of ours. You pay your provider directly for what you us
 - Register several providers; the model picker groups models by provider.
 - Set the **context window** and **max output tokens** per model. Each value shows where it came from (`server`, `default`, or your setting),
   applied in the order "your setting > server value > built-in table". Tool calling, image input and reasoning support can be switched per model.
+  Public models are filled in from a bundled list ([models.dev](https://models.dev), MIT); a model it does not know is tried with everything on,
+  and an option the server refuses is left out so you still get an answer.
 - `http` addresses (for example Ollama on the same Wi-Fi) must be allowed per provider.
 - Even with a model that cannot call tools, a link in your question is read in the browser and attached for you.
 

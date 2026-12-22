@@ -55,12 +55,12 @@ class CapabilityResolverTest {
                 hasUser -> Triple(1, false, CapSource.USER)
                 hasServer -> Triple(2, true, CapSource.SERVER)
                 hasKnown -> Triple(3, false, CapSource.DEFAULT)
-                else -> Triple(null, false, CapSource.UNKNOWN)
+                else -> Triple(null, true, CapSource.UNKNOWN)
             }
             assertEquals("mask $mask", Sourced(window, source), caps.contextWindow)
             assertEquals("mask $mask", Sourced(image, source), caps.imageInput)
-            // Tool calling has no server field: user > known > false.
-            assertEquals(if (hasKnown) Sourced(true, CapSource.DEFAULT) else Sourced(false, CapSource.UNKNOWN), caps.toolCalling)
+            // No server field for tools here. Unknown = on: a server that refuses still answers (llm.Relax).
+            assertEquals(if (hasKnown) Sourced(true, CapSource.DEFAULT) else Sourced(true, CapSource.UNKNOWN), caps.toolCalling)
         }
     }
 
@@ -113,12 +113,9 @@ class CapabilityResolverTest {
     @Test
     fun `U-1 deepseek defaults apply on the DeepSeek API only`() {
         assertEquals(true, KnownModels.find("deepseek-chat", KnownModels.hostOf("https://api.deepseek.com"))?.toolCalling)
-        assertNull(KnownModels.find("deepseek-r1:8b", KnownModels.hostOf("http://localhost:11434/v1")))
-        assertNull(KnownModels.find("deepseek/deepseek-chat", KnownModels.hostOf("https://openrouter.ai/api/v1")))
-        val local = ModelRecord("e", "deepseek-r1:8b").toModelInfo("192.168.0.5")
-        assertFalse(local.caps.toolCalling.value)
-        assertNull(local.caps.reasoning.value)
-        assertNull(local.reasoningWire)
+        for ((id, url) in listOf("deepseek-r1:8b" to "http://localhost:11434/v1", "deepseek/deepseek-chat" to "https://openrouter.ai/api/v1")) {
+            assertFalse(id, ReasoningWire.DEEPSEEK_THINKING == KnownModels.find(id, KnownModels.hostOf(url))?.reasoning?.wire)
+        }
     }
 
     @Test
@@ -132,8 +129,31 @@ class CapabilityResolverTest {
         assertEquals(false, KnownModels.find("llama3.1:8b", null)?.imageInput)
         assertEquals(true, KnownModels.find("qwen2.5-vl-7b", null)?.imageInput)
         assertNull(KnownModels.find("qwen2.5-7b", null)?.reasoning)
-        assertNull(KnownModels.find("gemma3:4b", null)?.toolCalling)
         assertEquals(true, KnownModels.find("gemma-3-27b", null)?.imageInput)
-        assertNull(KnownModels.find("mistral-small", null))
+        assertNull(KnownModels.find("my-local-model", null))
+    }
+
+    @Test
+    fun `the catalog knows public models under the names servers give them`() {
+        for (id in listOf("claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-haiku-5-5", "anthropic/claude-haiku-4.5", "claude-opus-5-6")) {
+            val caps = ModelRecord("e", id).toModelInfo("api.anthropic.com").caps
+            assertEquals(id, Sourced(true, CapSource.DEFAULT), caps.toolCalling)
+            assertEquals(id, Sourced(true, CapSource.DEFAULT), caps.imageInput)
+            assertEquals(id, CapSource.DEFAULT, caps.contextWindow.source)
+        }
+        assertEquals(200_000, KnownModels.find("claude-haiku-4-5-20251001", null)?.contextWindow)
+        assertEquals(true, KnownModels.find("o3", null)?.toolCalling)
+    }
+
+    @Test
+    fun `capabilities are read from the list shapes of other servers`() {
+        fun caps(s: String) = CapabilityResolver.resolve(ModelOverrides(), json(s), null)
+        val router = caps("""{"id":"x","context_length":9,"architecture":{"input_modalities":["text"]},"supported_parameters":["max_tokens"],"top_provider":{"max_completion_tokens":5}}""")
+        assertEquals(listOf(false, false, 9, 5), listOf(router.toolCalling.value, router.imageInput.value, router.contextWindow.value, router.maxOutputTokens.value))
+        val claude = caps("""{"id":"x","max_input_tokens":7,"max_tokens":3,"capabilities":{"image_input":{"supported":true}}}""")
+        assertEquals(listOf(true, 7, 3), listOf(claude.imageInput.value, claude.contextWindow.value, claude.maxOutputTokens.value))
+        val mistral = caps("""{"id":"x","max_context_length":8,"capabilities":{"function_calling":true,"vision":false}}""")
+        assertEquals(listOf(true, false, 8), listOf(mistral.toolCalling.value, mistral.imageInput.value, mistral.contextWindow.value))
+        assertEquals(6, caps("""{"id":"x","max_model_len":6}""").contextWindow.value)
     }
 }

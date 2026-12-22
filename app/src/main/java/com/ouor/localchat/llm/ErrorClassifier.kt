@@ -13,9 +13,13 @@ import java.io.InterruptedIOException
 internal object ErrorClassifier {
 
     private val contextOverflow = Regex(
-        "context length|maximum context|too many tokens|context_length_exceeded",
+        "context length|maximum context|context window|context size|too many tokens|context_length_exceeded|" +
+            "(prompt|input) is too long|token count.*exceeds|reduce the length",
         RegexOption.IGNORE_CASE,
     )
+
+    /** Some servers answer 400, not 402, when the account has no money left. */
+    private val noBalance = Regex("(credit )?balance is too low|insufficient (balance|credit|funds)", RegexOption.IGNORE_CASE)
 
     fun classify(status: Int, body: String?): LlmError = byStatus(status, body?.let(::messageOf))
 
@@ -43,6 +47,7 @@ internal object ErrorClassifier {
         status == 429 -> LlmError.RateLimited(status, message)
         status >= 500 -> LlmError.ServerBusy(status, message)
         message != null && contextOverflow.containsMatchIn(message) -> LlmError.ContextOverflow(status, message)
+        message != null && noBalance.containsMatchIn(message) -> LlmError.Balance(status, message)
         else -> LlmError.BadRequest(status, message)
     }
 

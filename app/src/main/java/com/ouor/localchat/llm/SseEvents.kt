@@ -17,8 +17,7 @@ internal class HttpStatusException(val code: Int, val body: String?, val retryAf
 
 /**
  * The `data` of each server-sent event (architecture 4.2). Comment lines are skipped by okhttp-sse.
- * Completes on EOF; fails with [HttpStatusException], an IOException, or IllegalStateException for a
- * non-event-stream body. Cancelling the collector cancels the call, which closes the socket at once.
+ * Completes on EOF; fails with [HttpStatusException] or an IOException. Cancelling the collector cancels the call, which closes the socket at once.
  */
 internal fun OkHttpClient.sseData(request: Request): Flow<String> = callbackFlow {
     val source = EventSources.createFactory(this@sseData).newEventSource(request, object : EventSourceListener() {
@@ -32,6 +31,14 @@ internal fun OkHttpClient.sseData(request: Request): Flow<String> = callbackFlow
         }
 
         override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+            // A 2xx that is not labelled as an event stream: events under another content type, or one whole JSON answer.
+            val whole = response?.takeIf { it.isSuccessful && t is IllegalStateException }?.let { r -> runCatching { r.body.string() }.getOrNull() }
+            if (!whole.isNullOrBlank()) {
+                val events = whole.lines().filter { it.startsWith("data:") }.map { it.removePrefix("data:").trim() }
+                events.ifEmpty { listOf(whole) }.forEach { trySendBlocking(it) }
+                channel.close()
+                return
+            }
             val cause = if (response != null && !response.isSuccessful) {
                 HttpStatusException(response.code, runCatching { response.body.string() }.getOrNull(), response.header("Retry-After"))
             } else {

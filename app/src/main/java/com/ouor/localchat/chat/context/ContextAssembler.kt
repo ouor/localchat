@@ -231,7 +231,7 @@ object ContextAssembler {
         input: AssemblyInput,
     ): List<WireMessage> = buildList {
         for ((_, blocks) in body.blocks.groupBy { it.step }.toSortedMap()) {
-            val text = blocks.filterIsInstance<TextBlock>().joinToString("") { it.text }
+            val text = blocks.filterIsInstance<TextBlock>().joinToString("") { it.text }.ifBlank { "" } // some servers refuse whitespace-only text
             val calls = blocks.filterIsInstance<ToolCallBlock>()
             if (text.isEmpty() && calls.isEmpty()) continue
             // Rule 6: reasoning goes back only for the current turn's tool-calling steps, in its own field.

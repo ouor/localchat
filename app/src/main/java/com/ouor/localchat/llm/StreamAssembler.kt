@@ -36,7 +36,7 @@ internal class StreamAssembler {
         val out = mutableListOf<LlmEvent>()
         for (choice in chunk.choices) {
             choice.finishReason?.let { finishReason = it }
-            val delta = choice.delta ?: continue
+            val delta = choice.delta ?: choice.message ?: continue
             // Routers often send the same piece in both fields: one piece, one field (the content one first).
             delta.reasoningContent?.takeIf { it.isNotEmpty() }?.let { reasoning(out, it, "reasoning_content") }
                 ?: delta.reasoning?.let { reasoning(out, it, "reasoning") }

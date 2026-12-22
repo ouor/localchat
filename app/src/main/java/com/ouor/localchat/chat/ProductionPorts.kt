@@ -35,7 +35,7 @@ class ProviderModelPort @Inject constructor(
         val target = LlmTarget(endpoint.baseUrl, secrets.get(endpoint.id)?.value, endpoint.maxRetries, endpoint.allowHttp)
         // U-1: the DeepSeek fallback applies on api.deepseek.com only, so a user "off" elsewhere sends no `thinking`.
         val wire = model.caps.reasoning.value?.wire ?: model.reasoningWire?.takeIf {
-            KnownModels.find(model.modelId, KnownModels.hostOf(endpoint.baseUrl)) != null
+            KnownModels.find(model.modelId, KnownModels.hostOf(endpoint.baseUrl))?.reasoning?.wire == it
         }
         return ResolvedModel(model.ref, target, model.caps, wire)
     }

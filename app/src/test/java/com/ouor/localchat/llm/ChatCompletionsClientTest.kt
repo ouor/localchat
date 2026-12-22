@@ -234,19 +234,102 @@ class ChatCompletionsClientTest {
     }
 
     @Test
-    fun `R7 does not strip thinking for the DeepSeek reasoning message`() = runTest {
-        server.enqueue(Scenario.http(400, message = "The reasoning_content in the thinking mode must be passed back"))
-        val req = request.withReasoning(ReasoningWire.DEEPSEEK_THINKING, on = true, effort = null)
-        val events = client.stream(target(), req).toList()
-        assertTrue((events.single() as LlmEvent.Failed).error is LlmError.BadRequest)
+    fun `R7 when no smaller request is accepted the first refusal is shown`() = runTest {
+        server.enqueue(Scenario.http(400, message = "first"), Scenario.http(400, message = "second"))
+        val events = client.stream(target(), request).toList()
+        assertEquals(listOf(LlmEvent.Failed(LlmError.BadRequest(400, "first"), false)), events)
+    }
+
+    private val tool = com.ouor.localchat.llm.wire.WireTool(com.ouor.localchat.llm.wire.WireFunction("click", "d", kotlinx.serialization.json.JsonObject(emptyMap())))
+
+    private fun sent() = AppJson.parseToJsonElement(server.takeRequest().body!!.utf8()).jsonObject
+
+    @Test
+    fun `R7 several refused fields are dropped one after another and remembered per value`() = runTest {
+        server.enqueue(
+            Scenario.http(400, message = "Unknown field: stream_options"),
+            Scenario.http(422, message = "reasoning_effort: Input should be 'low' or 'high'"),
+            Scenario.text("ok"), Scenario.text("again"), Scenario.text("other"),
+        )
+        val req = request.copy(tools = listOf(tool), reasoningEffort = "max")
+        assertEquals("ok", client.stream(target(), req).toList().text())
+        assertEquals("again", client.stream(target(), req).toList().text())
+        client.stream(target(), req.copy(reasoningEffort = "high")).toList()
+        repeat(3) { sent() }
+        val again = sent()
+        assertFalse("stream_options" in again)
+        assertFalse("reasoning_effort" in again)
+        assertTrue("tools" in again)
+        assertEquals("another value is tried", "high", sent()["reasoning_effort"]!!.jsonPrimitive.content)
     }
 
     @Test
-    fun `audit 7 a rejected thinking DISABLED is never stripped - the 400 is shown`() = runTest {
+    fun `R7 a refusal that names nothing keeps the tools when leaving out the options is enough`() = runTest {
+        server.enqueue(Scenario.http(400, message = "Bad Request"), Scenario.text("ok"))
+        assertEquals("ok", client.stream(target(), request.copy(tools = listOf(tool), reasoningEffort = "high", maxTokens = 9)).toList().text())
+        sent()
+        assertEquals(setOf("model", "messages", "tools", "stream"), sent().keys)
+    }
+
+    @Test
+    fun `R7 a model without tool support still answers, and the options are not blamed`() = runTest {
+        val no = "this model does not support tools"
+        server.enqueue(Scenario.http(400, message = no), Scenario.http(400, message = no), Scenario.text("ok"), Scenario.text("next"))
+        val req = request.copy(tools = listOf(tool), reasoningEffort = "high")
+        assertEquals("ok", client.stream(target(), req).toList().text())
+        client.stream(target(), req).toList()
+        repeat(2) { sent() }
+        val answered = sent()
+        assertFalse("tools" in answered)
+        assertTrue("reasoning_effort" in answered)
+        val next = sent()
+        assertTrue("tools" in next && "reasoning_effort" in next)
+    }
+
+    @Test
+    fun `R7 pictures a model cannot take become a text note`() = runTest {
+        server.enqueue(Scenario.http(400, message = "unknown variant `image_url`, expected `text`"), Scenario.text("ok"))
+        val content = AppJson.parseToJsonElement("""[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"data:x"}}]""")
+        assertEquals("ok", client.stream(target(), request.copy(messages = listOf(WireMessage("user", content)))).toList().text())
+        sent()
+        assertTrue(sent()["messages"].toString().contains("look\\n\\n[Image: not shown"))
+    }
+
+    @Test
+    fun `a whole JSON answer or events under another content type are read`() = runTest {
+        MockWebServer().apply { start() }.use { mock ->
+            val whole = """{"choices":[{"message":{"content":"whole"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1.0,"completion_tokens":null}}"""
+            mock.enqueue(MockResponse.Builder().setHeader("Content-Type", "application/json").body(whole).build())
+            val events = """data: {"choices":[{"delta":{"content":"ev"}}]}""" + "\n\ndata: [DONE]\n\n"
+            mock.enqueue(MockResponse.Builder().setHeader("Content-Type", "text/plain").body(events).build())
+            val t = LlmTarget(mock.url("/v1").toString(), null, 0, allowHttp = true)
+            assertEquals(listOf(LlmEvent.TextDelta("whole"), LlmEvent.Finished("stop", Usage(1, 0))), client.stream(t, request).toList())
+            assertEquals("ev", client.stream(t, request).toList().text())
+        }
+    }
+
+    @Test
+    fun `chunks with unusual field shapes are read`() = runTest {
+        server.enqueue(Scenario.raw(
+            """data: {"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"hm"}]},{"type":"text","text":"hi"}]}}]}""" + "\n\n" +
+                """data: {"choices":[{"delta":{"tool_calls":[{"id":"c","function":{"name":"click","arguments":{"a":1}}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":null}}""" + "\n\n",
+        ))
+        assertEquals(
+            listOf(
+                LlmEvent.ReasoningDelta("hm", "reasoning_content"), LlmEvent.TextDelta("hi"),
+                LlmEvent.ToolCallsReady(listOf(ToolCallRequest("c", "click", """{"a":1}"""))), LlmEvent.Finished("tool_calls", Usage(0, 0)),
+            ),
+            run(),
+        )
+    }
+
+    @Test
+    fun `a rejected thinking DISABLED is dropped too - an answer beats the setting`() = runTest {
         server.enqueue(Scenario.http(400, message = "Unknown parameter: 'thinking'"), Scenario.text("ok"))
         val req = request.withReasoning(ReasoningWire.DEEPSEEK_THINKING, on = false, effort = null)
-        val events = client.stream(target(), req).toList()
-        assertTrue((events.single() as LlmEvent.Failed).error is LlmError.BadRequest)
+        assertEquals("ok", client.stream(target(), req).toList().text())
+        assertTrue("thinking" in sent())
+        assertFalse("thinking" in sent())
     }
 
     @Test

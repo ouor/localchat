@@ -31,7 +31,15 @@ class ErrorAndRetryTest {
             "Context Length exceeded",
             "too many tokens in prompt",
             "context_length_exceeded",
+            "prompt is too long: 210000 tokens > 200000 maximum",
+            "The input token count (1200000) exceeds the maximum number of tokens allowed",
+            "the request exceeds the available context size",
         ).forEach { assertTrue(it, ErrorClassifier.classify(400, body(it)) is LlmError.ContextOverflow) }
+    }
+
+    @Test
+    fun `an empty account reported as 400 is a balance error`() {
+        assertTrue(ErrorClassifier.classify(400, body("Your credit balance is too low to access the API")) is LlmError.Balance)
     }
 
     @Test
