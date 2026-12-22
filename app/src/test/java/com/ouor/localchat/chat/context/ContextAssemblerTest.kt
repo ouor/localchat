@@ -61,6 +61,16 @@ class ContextAssemblerTest {
     }
 
     @Test
+    fun `broken arguments and a message whose files are gone do not make a server refuse the chat`() {
+        fun call(id: String, args: String) = ToolCallBlock(id, "read", args, 0, ToolCallState.DONE, 0)
+        val sent = ContextAssembler.build(
+            input(listOf(user("u", "", listOf("gone")), reply("a", call("c1", "{\"a\":"), call("c2", "{\"a\": 1}"), call("c3", "[1]")), user("v", "next"))),
+        ).messages
+        assertEquals("[Attachment removed]", sent[1].content?.jsonPrimitive?.content)
+        assertEquals(listOf("{}", "{\"a\": 1}", "{}"), sent[2].toolCalls!!.map { it.function.arguments })
+    }
+
+    @Test
     fun `an ERROR turn that already ran tools stays in context so they are not repeated (SE 12)`() {
         val click = com.ouor.localchat.core.model.ToolCallBlock("c1", "click", "{}", 0, com.ouor.localchat.core.model.ToolCallState.DONE, 0)
         val done = com.ouor.localchat.core.model.ToolResultBlock("c1", 0, "ordered", isError = false)

@@ -25,6 +25,8 @@ internal object Relax {
             { r -> "sent back".takeIf { r.messages.any { it.reasoningContent != null || it.reasoning != null } } },
             { r -> r.copy(messages = r.messages.map { it.copy(reasoningContent = null, reasoning = null) }) },
         ),
+        // Another model's ids in the same chat: Claude takes [a-zA-Z0-9_-] only, Mistral exactly nine letters or digits.
+        Option(TOOL_ID, { r -> "as given".takeIf { r.messages.any { m -> m.toolCalls.orEmpty().any { !PLAIN_ID.matches(it.id) } } } }, ::plainIds),
     )
 
     private fun Option.key(request: ChatRequest) = value(request)?.let { "$field=$it" }
@@ -66,8 +68,21 @@ internal object Relax {
     /** `thinking` is also an English word and `reasoning_content` is also asked for, so those must be quoted. */
     private fun names(message: String, field: String) = when (field) {
         "thinking", "reasoning_content" -> quoted(message, field)
+        TOOL_ID -> TOOL_ID_ERROR.containsMatchIn(message)
         "max_tokens" -> "max_tokens" in message || "max_completion_tokens" in message
         else -> field in message
+    }
+
+    /** Every call renumbered in order; a result keeps following the newest call that had its id. */
+    private fun plainIds(r: ChatRequest): ChatRequest {
+        var n = 0
+        val ids = mutableMapOf<String, String>()
+        return r.copy(messages = r.messages.map { m ->
+            m.copy(
+                toolCalls = m.toolCalls?.map { c -> c.copy(id = "call%05d".format(java.util.Locale.ROOT, ++n).also { ids[c.id] = it }) },
+                toolCallId = m.toolCallId?.let { ids[it] ?: it },
+            )
+        })
     }
 
     private fun noTools(r: ChatRequest) = r.copy(tools = null, toolChoice = null)
@@ -85,6 +100,9 @@ internal object Relax {
     )
 
     private const val NO_IMAGE = "[Image: not shown, this model cannot view images]"
+    private const val TOOL_ID = "tool_call_id"
+    private val PLAIN_ID = Regex("[a-zA-Z0-9]{9}")
+    private val TOOL_ID_ERROR = Regex("""tool[_ ]?(use|calls?)(\[\d+])?[`'"]?[._ ]ids?\b""", RegexOption.IGNORE_CASE)
     private val ROLE = Regex("\\broles?\\b", RegexOption.IGNORE_CASE)
     private val IMAGE = Regex("image|vision|multi-?modal", RegexOption.IGNORE_CASE)
 }

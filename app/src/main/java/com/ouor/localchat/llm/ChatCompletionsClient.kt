@@ -140,9 +140,14 @@ class ChatCompletionsClient internal constructor(
     /** `GET {baseUrl}/models`, entries returned as-is so extension fields survive. Throws [LlmException]. */
     suspend fun listModels(target: LlmTarget): List<JsonObject> {
         val url = target.url("models") ?: throw LlmException(LlmError.Config(target.urlProblem()))
+        val request = Request.Builder().url(url).auth(target.apiKey).get()
         val (code, body) = try {
-            // The Claude API's /models is outside its OpenAI layer and rejects a request without this; others ignore it.
-            http.newCall(Request.Builder().url(url).auth(target.apiKey).header("anthropic-version", "2023-06-01").get().build()).await()
+            // The Claude API's /models is outside its OpenAI layer and wants this header. Only when asked for:
+            // OpenRouter answers it with a short list of Claude Code ids instead of its models.
+            http.newCall(request.build()).await().let { first ->
+                if (first.first !in 400..499 || "anthropic-version" !in first.second) first
+                else http.newCall(request.header("anthropic-version", "2023-06-01").build()).await()
+            }
         } catch (e: IOException) {
             throw LlmException(ErrorClassifier.classify(e))
         }

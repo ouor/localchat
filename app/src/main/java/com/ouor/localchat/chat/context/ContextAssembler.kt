@@ -2,6 +2,7 @@ package com.ouor.localchat.chat.context
 
 import com.ouor.localchat.chat.AttachmentPayload
 import com.ouor.localchat.chat.ResolvedModel
+import com.ouor.localchat.core.AppJson
 import com.ouor.localchat.core.model.AttachmentKind
 import com.ouor.localchat.core.model.CapSource
 import com.ouor.localchat.core.model.GenOptions
@@ -23,6 +24,7 @@ import com.ouor.localchat.llm.wire.WireToolCall
 import com.ouor.localchat.tools.Tool
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -212,7 +214,8 @@ object ContextAssembler {
             }
         }
         if (tabNote != null) texts += tabNote
-        val text = texts.joinToString("\n\n")
+        // The files of a files-only message are gone: servers refuse an empty user message, and so the whole chat.
+        val text = texts.joinToString("\n\n").ifEmpty { if (images.isEmpty()) "[Attachment removed]" else "" }
         if (images.isEmpty()) return WireMessage("user", JsonPrimitive(text))
         val parts = buildList {
             if (text.isNotEmpty()) add(buildJsonObject { put("type", "text"); put("text", text) })
@@ -242,7 +245,7 @@ object ContextAssembler {
                 WireMessage(
                     role = "assistant",
                     content = if (text.isEmpty()) null else JsonPrimitive(text),
-                    toolCalls = calls.map { WireToolCall(it.callId, WireFunctionCall(it.name, it.argumentsJson)) }
+                    toolCalls = calls.map { WireToolCall(it.callId, WireFunctionCall(it.name, arguments(it.argumentsJson))) }
                         .takeIf { it.isNotEmpty() },
                     reasoningContent = reasoning.takeIf { field == "reasoning_content" },
                     reasoning = reasoning.takeIf { field == "reasoning" },
@@ -261,6 +264,10 @@ object ContextAssembler {
             }
         }
     }
+
+    /** A model's broken arguments would make strict servers refuse every later request; its error result tells the story. */
+    private fun arguments(json: String): String =
+        if (runCatching { AppJson.parseToJsonElement(json) }.getOrNull() is JsonObject) json else "{}"
 
     private fun imagePart(dataUrl: String) = buildJsonObject {
         put("type", "image_url")

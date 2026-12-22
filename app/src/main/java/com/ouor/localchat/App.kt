@@ -6,6 +6,7 @@ import com.ouor.localchat.chat.run.RunServiceController
 import com.ouor.localchat.chat.run.StartupRecovery
 import com.ouor.localchat.core.ApplicationScope
 import com.ouor.localchat.policy.Policies
+import com.ouor.localchat.provider.CatalogRefresh
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,9 +26,12 @@ class App : Application() {
 
     @Inject lateinit var policies: Policies
 
+    @Inject lateinit var catalog: CatalogRefresh
+
     override fun onCreate() {
         super.onCreate()
         scope.launch { recovery.run() }
+        scope.launch { catalog.run() }
         runService.start()
         // Browser policies act through the engine's main-thread API (discard).
         policies.attach(browser, CoroutineScope(scope.coroutineContext + Dispatchers.Main.immediate))

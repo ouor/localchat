@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CapabilityResolverTest {
@@ -155,5 +156,22 @@ class CapabilityResolverTest {
         val mistral = caps("""{"id":"x","max_context_length":8,"capabilities":{"function_calling":true,"vision":false}}""")
         assertEquals(listOf(true, false, 8), listOf(mistral.toolCalling.value, mistral.imageInput.value, mistral.contextWindow.value))
         assertEquals(6, caps("""{"id":"x","max_model_len":6}""").contextWindow.value)
+    }
+
+    @Test
+    fun `DeepInfra tags and OpenRouter reasoning fill the model in, and models that cannot chat are left out`() {
+        fun json(text: String) = com.ouor.localchat.core.AppJson.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject
+        val infra = CapabilityResolver.resolve(ModelOverrides(), json("""{"id":"x","metadata":{"context_length":5000,"tags":["chat","reasoning"]}}"""), null)
+        assertEquals(5000, infra.contextWindow.value)
+        assertFalse(infra.imageInput.value)
+        val router = CapabilityResolver.resolve(ModelOverrides(), json("""{"id":"x","reasoning":{"supported_efforts":["high","low","none"],"default_effort":"low"}}"""), null)
+        assertEquals(listOf("low", "high"), router.reasoning.value?.efforts)
+        assertEquals("low", router.reasoning.value?.defaultEffort)
+
+        assertTrue(CapabilityResolver.canChat(json("""{"id":"plain"}""")))
+        assertTrue(CapabilityResolver.canChat(json("""{"id":"x","metadata":{"tags":["prompt_cache"]}}""")))
+        assertTrue(CapabilityResolver.canChat(json("""{"id":"x","architecture":{"output_modalities":["image","text"]}}""")))
+        assertFalse(CapabilityResolver.canChat(json("""{"id":"x","metadata":{"tags":["image-gen"]}}""")))
+        assertFalse(CapabilityResolver.canChat(json("""{"id":"x","architecture":{"output_modalities":["audio"]}}""")))
     }
 }

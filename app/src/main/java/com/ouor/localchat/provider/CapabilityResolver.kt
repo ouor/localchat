@@ -25,18 +25,24 @@ object CapabilityResolver {
     fun resolve(user: ModelOverrides, server: JsonObject?, known: KnownModels.Known?): ModelCapabilities {
         val features = server?.get("capabilities") as? JsonObject
         val params = server?.strings("supported_parameters")
+        val meta = server?.get("metadata") as? JsonObject // DeepInfra
+        val tags = meta?.strings("tags")
         val serverImage = (server?.strings("input_modalities") ?: (server?.get("architecture") as? JsonObject)?.strings("input_modalities"))?.let { "image" in it }
-            ?: features?.bool("vision") ?: (features?.get("image_input") as? JsonObject)?.bool("supported")
+            ?: tags?.let { "vision" in it || "vlm" in it } ?: features?.bool("vision") ?: (features?.get("image_input") as? JsonObject)?.bool("supported")
         val serverTools = params?.let { "tools" in it } ?: features?.bool("function_calling")
+        // DeepSeek: effort; OpenRouter: reasoning. The server never says how to switch it; that comes from known models only.
+        val wire = known?.reasoning?.wire?.takeIf { it != ReasoningWire.ALWAYS_ON } ?: ReasoningWire.EFFORT
         val serverReasoning = (server?.get("effort") as? JsonObject)?.let {
-            // The server never says how to switch reasoning; that comes from known models only.
-            ReasoningSpec(it.strings("supported_levels").orEmpty(), it.string("default_level"), known?.reasoning?.wire?.takeIf { w -> w != ReasoningWire.ALWAYS_ON } ?: ReasoningWire.EFFORT)
+            ReasoningSpec(it.strings("supported_levels").orEmpty(), it.string("default_level"), wire)
+        } ?: (server?.get("reasoning") as? JsonObject)?.let { r ->
+            val efforts = r.strings("supported_efforts").orEmpty().filter { it != "none" }.reversed() // listed from the highest
+            if (efforts.isEmpty()) null else ReasoningSpec(efforts, r.string("default_effort")?.takeIf { it in efforts } ?: efforts.first(), wire)
         }
         return ModelCapabilities(
             toolCalling = pick(user.toolCalling, serverTools, known?.toolCalling, true),
             imageInput = pick(user.imageInput, serverImage, known?.imageInput, true),
             reasoning = reasoning(user, pick(null, serverReasoning, known?.reasoning, null)),
-            contextWindow = pick(user.contextWindow, server?.firstInt("context_window", "context_length", "max_model_len", "max_context_length", "max_input_tokens"), known?.contextWindow, null),
+            contextWindow = pick(user.contextWindow, server?.firstInt("context_window", "context_length", "max_model_len", "max_context_length", "max_input_tokens") ?: meta?.int("context_length"), known?.contextWindow, null),
             maxOutputTokens = pick(
                 user.maxOutputTokens,
                 server?.firstInt("max_output_tokens", "max_completion_tokens")
@@ -47,6 +53,16 @@ object CapabilityResolver {
             ),
         )
     }
+
+    /** False only for a model the server says cannot chat (image, speech, embeddings): it is left out of the list. */
+    fun canChat(server: JsonObject): Boolean {
+        val output = server.strings("output_modalities") ?: (server["architecture"] as? JsonObject)?.strings("output_modalities")
+        if (output != null) return "text" in output
+        val tags = (server["metadata"] as? JsonObject)?.strings("tags").orEmpty()
+        return "chat" in tags || tags.none { it in NOT_CHAT }
+    }
+
+    private val NOT_CHAT = setOf("embed", "image-gen", "video-gen", "tts", "stt")
 
     /** user > server `name` > model id. */
     fun displayName(modelId: String, user: ModelOverrides, server: JsonObject?): String =
